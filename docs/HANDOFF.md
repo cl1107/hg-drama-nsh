@@ -1,5 +1,12 @@
 # 开发交接
 
+## 2026-11-29 v0.2.1 CI 超时修复与重发布
+
+- v0.2.1 的 Windows 打包 job 被 20 分钟上限杀掉（ByteVC2 接入后 Rust 编译从 2m1s 涨到 7m43s，加上 NSH 下载运行时约 12 分钟静默期，v0.2.0 时打包步骤就已 15m25s 贴线），publish 连带未执行。
+- [release.yml](../.github/workflows/release.yml) Windows `timeout-minutes` 20 → 45（与 macOS 对齐，`87149f1`）。重建 `v0.2.1` tag 指向该 commit，全量构建成功并已发布 Release：macOS 19MB / Windows 18MB / SHA256SUMS.txt。
+- 重建的 tag 比 tag 原指向多包含 `86baa94`（推荐页续播修复），该修复已通过 OTA #17 发布，桌面包与 OTA 一致。
+- 后续打包耗时仍贴线时，优先排查 NSH package 内部运行时下载的静默期（CI 日志中 Rust 编译完成到 packaged 之间无输出）。
+
 ## 2026-11-28 推荐页切出暂停、返回续播
 
 - 推荐播放器随侧栏页面切换暂停和恢复，保留当前剧集、播放位置及手动暂停状态。推荐与普通播放使用独立会话，隐藏推荐页时解除播放器快捷键并释放防息屏。
