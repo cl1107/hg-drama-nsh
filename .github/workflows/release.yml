@@ -44,7 +44,9 @@ jobs:
   windows:
     name: Windows x64
     runs-on: windows-2025
-    timeout-minutes: 20
+    # ByteVC2 接入后 Rust 编译约 8 分钟，加上 NSH 下载运行时的静默期共约 21 分钟；
+    # 20 分钟上限会在打包中被杀（v0.2.1 实际翻车），与 macOS 对齐放宽到 45。
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
