@@ -6,7 +6,7 @@
 
 ### 不用安卓模拟器，直接在电脑上原生追红果短剧
 
-基于 **NSH 0.7.1、Rust 与 TSX** 的红果短剧第三方桌面客户端。Rust 在应用进程中运行本机媒体服务，TSX 编写原生界面。
+基于 **NSH 0.8.0、Rust 与 TSX** 的红果短剧第三方桌面客户端。Rust 在应用进程中运行本机媒体服务，TSX 编写原生界面。
 
 **沉浸式刷剧 · 自动连播 · 多维找剧 · 9 大排行榜 · 剧集主页 · 离线下载 · 云端同步**
 
@@ -36,7 +36,7 @@
 
 - **Rust 1.97.0** 和 Xcode 命令行工具
 - **Node.js 24+** 仅用于运行旧版协议参考测试
-- **NSH 0.7.1 (f78eace)**：官方发行档解压至 `.tools/nsh`，通过 `./tools/nsh` 调用
+- **NSH 0.8.0 (9a8afff)**：官方发行档解压至 `.tools/nsh`，通过 `./tools/nsh` 调用
 - **macOS arm64 ByteVC2 软解（可选构建）**：安装 `pkg-config`、FFmpeg 9、`libass` 和 `libplacebo` 后运行 `./tools/build-bytevc2-macos`。`./tools/dev` 与 `./tools/package-macos` 会使用构建好的解码器。
 
 ### 常用命令

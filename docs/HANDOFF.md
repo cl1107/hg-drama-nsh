@@ -1,5 +1,29 @@
 # 开发交接
 
+## 2026-12-04 发布 v0.2.2
+
+- 应用版本升至 **0.2.2** / 构建号 18，包含 NSH **0.8.0 (9a8afff)** 与内置 **libmpv 0.42.0**（修复 CoreAudio 热插拔 `mp_msg_va(NULL)` 闪退）。
+- 推送 `v0.2.2` 标签触发 Desktop packages CI，发布 macOS arm64 / Windows x64 ZIP。本机解码器与宿主升级不能靠 OTA 热更新包送达。
+- 下一步：等 Actions 发布成功后实机打开新安装包验收 ByteVC2 播放与音频设备切换稳定性。
+
+## 2026-12-04 升级内置 libmpv 至 0.42.0 修复 CoreAudio 闪退并替换本机安装
+
+- **闪退排查**：本机 2026-12-04 `13:11:27` 与 `13:12:04` 两次闪退（`NSH-2026-12-04-131133.ips` / `NSH-2026-12-04-131205.ips`）均为 `libmpv 0.41.0` 的 `ao_coreaudio.c` `hotplug_cb` → `mp_msg_va(NULL)` 空指针崩溃（上游 `mpv-player/mpv#18383` 已修复并合入 `0.42.0`）。
+- **升级与重编**：
+  - 本机 Homebrew `libplacebo` 由 `7.360.1` 升至 `7.387.0`（满足 `mpv 0.42.0` 要求）。
+  - [tools/build-bytevc2-macos](../tools/build-bytevc2-macos)、[tools/package-macos](../tools/package-macos)、[tools/nsh](../tools/nsh) 将 `mpv` 从 `0.41.0` 升至 **0.42.0**（SHA-256 `bcfebbfa2b65a6d88dc97ea18117831072373e38b5785a2afb874ed4df5070dd`）；移除无 GL/Vulkan 下触发 `MetalLayer` 报错的 `-Dcocoa=enabled -Dswift-build=enabled`，并在构建脚本中自动兼容 `librempeg` 缺少 `AV_SAMPLE_FMT_DSD` 及无 Cocoa 时补编 `osdep/utils-mac.c`。
+  - 编译产出的 `libmpv.2.dylib` 实测 `mpv_client_api_version = 2.6`、`mpv-version = mpv v0.42.0`、`bvc2` 解码器可用。
+- **打包与安装**：`./tools/package-macos` 重打包并替换 `/Applications/红果短剧-NSH.app`（仍为 `0.2.1` / 构建号 17），`codesign --verify --deep --strict` 通过，且应用包内 `Contents/Frameworks/libmpv.dylib` 独立加载验证为 `mpv v0.42.0` + `bvc2`。
+- **下一步**：实机打开本机 `/Applications/红果短剧-NSH.app` 验收 ByteVC2 播放与音频设备切换稳定性；按需同步更新 `mini` 节点与探讨设置页「导出诊断日志」功能。
+
+## 2026-12-03 NSH 0.8.0 与两机安装替换
+
+- 项目 CLI、`nsh-core`、`nsh-platform-macos`、桌面打包与 OTA 工作流从 0.7.1 升到 **0.8.0 (9a8afff)**。官方 macOS arm64 发行档 SHA-256 `b1e2c66a6bc33ccfc46d32fddf1ff7c28afa4cb77634524b5e614a0cbb6d2dd9` 已校验；Windows / Linux 发行档摘要同步更新。[NSH v0.8.0](https://github.com/longbridge/nsh/releases/tag/v0.8.0)
+- `./tools/nsh check` 通过（仍有既有未使用项警告）。`./tools/package-macos` 生成临时签名的 `0.2.1` / 构建号 17 包，`codesign --verify --deep --strict` 通过。未递增应用版本，也未发布 OTA。
+- 安装包已发到 SSH 主机 `mini`，替换 `/Applications/红果短剧-NSH.app`（旧包同为 0.2.1 / 17，宿主仍是 NSH 0.7.1）。Mini 上没有 NSH 命令行安装，未新装 CLI。
+- 本机同样替换 `/Applications/红果短剧-NSH.app`（旧包为 0.2.0 / 16），并将 `~/.nsh` 从 0.7.2 换成已校验的 0.8.0。`~/.local/bin/nsh` 仍指向 `~/.nsh/bin/nsh`。
+- 下一步：实机打开新安装包验收在线播放与 ByteVC2 出画；取源稳定性（`EMPTY_RESPONSE`）仍未处理。
+
 ## 2026-11-29 v0.2.1 CI 超时修复与重发布
 
 - v0.2.1 的 Windows 打包 job 被 20 分钟上限杀掉（ByteVC2 接入后 Rust 编译从 2m1s 涨到 7m43s，加上 NSH 下载运行时约 12 分钟静默期，v0.2.0 时打包步骤就已 15m25s 贴线），publish 连带未执行。

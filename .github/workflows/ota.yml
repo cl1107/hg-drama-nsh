@@ -22,7 +22,7 @@ concurrency:
   group: ota-package-${{ github.ref }}
 
 env:
-  NSH_VERSION: '0.7.1'
+  NSH_VERSION: '0.8.0'
   RUSTUP_TOOLCHAIN: '1.97.0'
 
 jobs:
@@ -46,7 +46,7 @@ jobs:
           archive=nsh-linux-x86_64.tar.gz
           curl -fsSL --retry 3 "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/$archive" -o "$archive"
           sha256sum -c <<EOF
-          04457ad3a53c91b66efcee537968c5af7c90df25cf61c18d51135ecc051e22b3  $archive
+          fe6790b05448eae72c31638d998022c11053e5eeca8d01f3a846088e8d266f8c  $archive
           EOF
           tar -xzf "$archive" -C "$GITHUB_WORKSPACE/.tools"
 

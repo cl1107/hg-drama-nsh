@@ -12,7 +12,7 @@ runs:
         archive=nsh-macos-arm64.tar.gz
         curl -fsSL --retry 3 "https://github.com/longbridge/nsh/releases/download/v${NSH_VERSION}/$archive" -o "$archive"
         shasum -a 256 -c <<EOF
-        28e349b59c0b46e964010c8f858a78af5db4d26012d213c03d15ce28ddff0650  $archive
+        b1e2c66a6bc33ccfc46d32fddf1ff7c28afa4cb77634524b5e614a0cbb6d2dd9  $archive
         EOF
         tar -xzf "$archive" -C "$GITHUB_WORKSPACE/.tools"
 

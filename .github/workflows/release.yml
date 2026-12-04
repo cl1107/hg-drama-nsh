@@ -13,7 +13,7 @@ concurrency:
   group: desktop-packages-${{ github.ref }}
 
 env:
-  NSH_VERSION: '0.7.1'
+  NSH_VERSION: '0.8.0'
   RUSTUP_TOOLCHAIN: '1.97.0'
 
 jobs:
@@ -62,7 +62,7 @@ jobs:
           $archive = 'nsh-windows-x86_64.zip'
           curl.exe -fsSL --retry 3 "https://github.com/longbridge/nsh/releases/download/v$env:NSH_VERSION/$archive" -o $archive
           if ($LASTEXITCODE -ne 0) { throw "Download failed: $archive" }
-          if ((Get-FileHash $archive).Hash -ne 'f09aaf5155b0c57213fbda29ce1e82cd973694d33c745f74b94a1a966a673433') {
+          if ((Get-FileHash $archive).Hash -ne 'fb6fcd2b3822572dfbfe55170c3b1013b41209948bc19a164e53e102bd5d5761') {
             throw "SHA-256 mismatch: $archive"
           }
           Expand-Archive $archive "$env:GITHUB_WORKSPACE/.tools"
