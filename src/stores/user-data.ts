@@ -1,4 +1,5 @@
-import { setColorScheme, signal, Storage } from "nsh";
+import { cleanup, effect, setColorScheme, signal, Storage } from "nsh";
+import { servicePost } from "../service-client";
 
 export type QualityOption = "auto" | "1080p" | "720p" | "540p" | "480p" | "360p";
 export type DanmakuArea = "top" | "half" | "full";
@@ -19,6 +20,7 @@ export interface HistoryItem {
   durationSec: number;
   updatedAt: number;
   completed: boolean;
+  pendingCloudSync?: true;
 }
 
 export interface DramaSummary {
@@ -49,6 +51,8 @@ export interface AppPreferences {
 }
 
 const PREFS_KEY = "hg:prefs:v1";
+const SYNC_ACCOUNT_KEY = /^user:[0-9]{1,30}$/;
+const UPSTREAM_ID = /^[0-9]{1,30}$/;
 
 const DEFAULT_PREFS: AppPreferences = {
   defaultQuality: "auto",
@@ -70,6 +74,9 @@ const DEFAULT_PREFS: AppPreferences = {
 };
 
 const activeAccountKey = signal("guest");
+const historyReady = signal(false);
+let loadGeneration = 0;
+let historyWrites = Promise.resolve();
 const historyList = signal<HistoryItem[]>([]);
 const favoriteList = signal<DramaSummary[]>([]);
 const likeList = signal<DramaSummary[]>([]);
@@ -99,15 +106,30 @@ async function writeJson(key: string, value: unknown): Promise<void> {
 }
 
 export async function loadUserData(accountKey = "guest"): Promise<void> {
-  activeAccountKey.set(accountKey);
+  const generation = ++loadGeneration;
+  historyReady.set(false);
+  if (activeAccountKey() !== accountKey) {
+    activeAccountKey.set(accountKey);
+    historyList.set([]);
+  }
+  const historyBeforeLoad = historyList();
   const [h, f, l, s, p] = await Promise.all([
-    readJson<HistoryItem[]>(scopeKey("history", accountKey), []),
+    historyWrites.then(() => readJson<HistoryItem[]>(scopeKey("history", accountKey), [])),
     readJson<DramaSummary[]>(scopeKey("favorites", accountKey), []),
     readJson<DramaSummary[]>(scopeKey("likes", accountKey), []),
     readJson<DramaSummary[]>(scopeKey("subscriptions", accountKey), []),
     readJson<AppPreferences>(PREFS_KEY, DEFAULT_PREFS),
   ]);
-  historyList.set(Array.isArray(h) ? h : []);
+  if (generation !== loadGeneration) return;
+  const savedHistory = Array.isArray(h) ? h : [];
+  if (historyList() === historyBeforeLoad) {
+    historyList.set(savedHistory);
+  } else {
+    const recent = historyList();
+    const knownIds = new Set([...historyBeforeLoad, ...recent].map(item => item.seriesId));
+    saveHistory([...recent, ...savedHistory.filter(item => !knownIds.has(item.seriesId))].slice(0, 100));
+  }
+  historyReady.set(true);
   favoriteList.set(Array.isArray(f) ? f : []);
   likeList.set(Array.isArray(l) ? l : []);
   subscriptionList.set(Array.isArray(s) ? s : []);
@@ -154,17 +176,117 @@ export async function loadUserData(accountKey = "guest"): Promise<void> {
 }
 
 export const watchHistory = () => historyList();
+export const pendingWatchProgressCount = () => historyList().filter(item => item.pendingCloudSync).length;
 export const favorites = () => favoriteList();
 export const likes = () => likeList();
 export const subscriptions = () => subscriptionList();
 export const preferences = () => prefsState();
 
-export function recordWatchProgress(entry: Omit<HistoryItem, "updatedAt" | "completed">) {
+function saveHistory(items: HistoryItem[]) {
+  const key = scopeKey("history");
+  historyList.set(items);
+  historyWrites = historyWrites.then(() => writeJson(key, items));
+}
+
+export function historyAccountKey() {
+  return activeAccountKey();
+}
+
+export function recordWatchProgress(
+  entry: Omit<HistoryItem, "updatedAt" | "completed" | "pendingCloudSync">,
+  updatedAt: number,
+) {
+  const previous = getSavedProgress(entry.seriesId);
+  if (previous && previous.updatedAt >= updatedAt) return;
   const completed = entry.durationSec > 0 && entry.positionSec >= entry.durationSec - 2;
-  const nextItem: HistoryItem = { ...entry, updatedAt: Date.now(), completed };
-  const next = [nextItem, ...historyList().filter(i => i.seriesId !== entry.seriesId)].slice(0, 100);
-  historyList.set(next);
-  void writeJson(scopeKey("history"), next);
+  const nextItem: HistoryItem = { ...entry, updatedAt, completed };
+  if (
+    SYNC_ACCOUNT_KEY.test(activeAccountKey()) &&
+    UPSTREAM_ID.test(entry.seriesId) &&
+    UPSTREAM_ID.test(entry.episodeId) &&
+    Number.isFinite(entry.positionSec) && entry.positionSec >= 0.001 &&
+    Number.isFinite(entry.durationSec) && entry.durationSec >= 0.001
+  ) {
+    nextItem.pendingCloudSync = true;
+  }
+  saveHistory([nextItem, ...historyList().filter(item => item.seriesId !== entry.seriesId)].slice(0, 100));
+}
+
+const CLOUD_SYNC_DELAY_MS = 5000;
+const CLOUD_SYNC_INTERVAL_MS = 60000;
+const CLOUD_SYNC_RETRY_MS = 125000;
+
+export function startWatchProgressSync() {
+  let account = "";
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let request: AbortController | undefined;
+  let nextAttemptAt = 0;
+  let disposed = false;
+
+  function reset() {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    request?.abort();
+    request = undefined;
+    nextAttemptAt = 0;
+  }
+
+  function schedule() {
+    if (disposed || !account || !historyReady() || timer !== undefined || request) return;
+    if (!historyList().some(item => item.pendingCloudSync)) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      void upload();
+    }, Math.max(CLOUD_SYNC_DELAY_MS, nextAttemptAt - Date.now()));
+  }
+
+  async function upload() {
+    const owner = account;
+    const stillActive = () => activeAccountKey() === `user:${owner}`;
+    if (!historyReady() || !stillActive()) return;
+    const entry = historyList().filter(item => item.pendingCloudSync).at(-1);
+    if (!entry) return;
+    const controller = new AbortController();
+    request = controller;
+    try {
+      const { seriesId, episodeId, episodeIndex, totalEpisodes, positionSec, durationSec, updatedAt } = entry;
+      await servicePost("/auth/cloud-progress", {
+        userId: owner, seriesId, episodeId, episodeIndex, totalEpisodes, positionSec, durationSec, updatedAt,
+      }, controller.signal);
+      if (controller.signal.aborted || !stillActive()) return;
+      const current = historyList();
+      if (current.includes(entry)) {
+        const synced = { ...entry };
+        delete synced.pendingCloudSync;
+        saveHistory(current.map(item => item === entry ? synced : item));
+      }
+      nextAttemptAt = Date.now() + CLOUD_SYNC_INTERVAL_MS;
+    } catch (error) {
+      if (controller.signal.aborted || !stillActive()) return;
+      console.warn("观看进度同步失败，将保留本机记录并重试", error);
+      nextAttemptAt = Date.now() + CLOUD_SYNC_RETRY_MS;
+    } finally {
+      if (request === controller) {
+        request = undefined;
+        schedule();
+      }
+    }
+  }
+
+  effect(() => {
+    const key = activeAccountKey();
+    const pending = historyReady() && historyList().some(item => item.pendingCloudSync);
+    const next = SYNC_ACCOUNT_KEY.test(key) ? key.slice(5) : "";
+    if (next !== account) {
+      reset();
+      account = next;
+    }
+    if (pending) schedule();
+  });
+  cleanup(() => {
+    disposed = true;
+    reset();
+  });
 }
 
 export function getSavedProgress(seriesId: string): HistoryItem | undefined {
@@ -173,9 +295,7 @@ export function getSavedProgress(seriesId: string): HistoryItem | undefined {
 
 export function removeHistoryItems(seriesIds: string[]) {
   const removeSet = new Set(seriesIds);
-  const next = historyList().filter(i => !removeSet.has(i.seriesId));
-  historyList.set(next);
-  void writeJson(scopeKey("history"), next);
+  saveHistory(historyList().filter(item => !removeSet.has(item.seriesId)));
 }
 
 export function isFavorite(seriesId: string): boolean {

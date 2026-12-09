@@ -5,6 +5,7 @@ import { currentAccount } from "../auth/LoginView";
 import {
   favorites,
   likes,
+  pendingWatchProgressCount,
   removeFavorites,
   removeHistoryItems,
   removeLikes,
@@ -24,6 +25,7 @@ interface CloudHistoryItem {
   episodeId: string;
   episodeIndex: number;
   totalEpisodes: number;
+  positionSec?: number | null;
 }
 
 interface CloudBookshelfItem {
@@ -277,9 +279,11 @@ export function HistoryView(props: {
       <If when={tab() === "cloud"}>
         <View class="flex-1 gap-2">
           <View class="flex-row items-center justify-between">
-            <Text class="text-xs text-muted-foreground">云端观看记录（只读同步，不影响本地记录）</Text>
+            <Text class="flex-1 text-xs text-muted-foreground">
+              {pendingWatchProgressCount() > 0 ? `${pendingWatchProgressCount()} 条观看记录待同步` : ""}
+            </Text>
             <If when={!!currentAccount()}>
-              <Button label={cloudLoading() ? "同步中…" : "刷新"} variant="outline" size="sm" onPress={() => void loadCloudHistory()} />
+              <Button label={cloudLoading() ? "刷新中…" : "刷新"} variant="outline" size="sm" onPress={() => void loadCloudHistory()} />
             </If>
           </View>
           <If when={!currentAccount()}>
@@ -302,7 +306,7 @@ export function HistoryView(props: {
                   cover={item().cover}
                   subtitle={`云端记录：第 ${item().episodeIndex}${item().totalEpisodes ? `/${item().totalEpisodes}` : ""} 集`}
                   actionLabel="播放"
-                  onAction={() => props.onPlay(item().seriesId, item().episodeId || undefined)}
+                  onAction={() => props.onPlay(item().seriesId, item().episodeId || undefined, item().positionSec ?? undefined)}
                 />
               )}
             </List>

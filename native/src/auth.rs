@@ -10,7 +10,9 @@ use std::{
     sync::{Mutex, OnceLock},
 };
 
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use tokio_util::sync::CancellationToken;
 
 use crate::{
     ServiceError,
@@ -46,6 +48,7 @@ struct AuthState {
     pending_verification: bool,
     session_persisted: bool,
     restored_once: bool,
+    cloud_sync_session: CancellationToken,
 }
 
 static STATE: OnceLock<Mutex<AuthState>> = OnceLock::new();
@@ -259,7 +262,10 @@ async fn auth_request(
 
 fn account_cookie() -> String {
     let guard = state().lock().expect("auth state lock");
-    let cookies = &guard.cookies;
+    account_cookie_from(&guard.cookies)
+}
+
+fn account_cookie_from(cookies: &HashMap<String, Cookie>) -> String {
     let api_cookie = cookie_header_from(cookies, metadata_protocol::SEARCH_HOST);
     if api_cookie.is_empty() {
         cookie_header_from(cookies, PASSPORT_HOST)
@@ -301,6 +307,14 @@ fn set_user(user: User, cookies: Option<HashMap<String, Cookie>>) -> Value {
     let mut guard = state().lock().expect("auth state lock");
     if let Some(cookies) = cookies {
         guard.cookies = cookies;
+    }
+    if guard
+        .user
+        .as_ref()
+        .is_none_or(|current| current.user_id != user.user_id)
+    {
+        guard.cloud_sync_session.cancel();
+        guard.cloud_sync_session = CancellationToken::new();
     }
     guard.user = Some(user);
     guard.pending_verification = false;
@@ -840,6 +854,8 @@ fn cloud_history(payload: &Value) -> Value {
             "episodeId": if valid_id(&episode_id) { episode_id } else { String::new() },
             "episodeIndex": integer(row.get("vid_index").or_else(|| row.get("episode_index")).or_else(|| row.get("read_index"))).unwrap_or(1),
             "totalEpisodes": integer(row.get("episode_cnt").or_else(|| row.get("episode_count")).or_else(|| row.get("serial_count"))).unwrap_or(0),
+            "watchedAt": integer(row.get("read_timestamp_ms")),
+            "positionSec": integer(row.get("current_play_position")).filter(|value| *value >= 0).map(|value| value as f64 / 1000.0),
         }));
     }
     json!({ "items": items })
@@ -890,8 +906,240 @@ fn cloud_bookshelf(payload: &Value) -> Value {
     json!({ "items": items })
 }
 
-async fn fetch_cloud_history() -> Result<Value, ServiceError> {
-    let cookie = account_cookie();
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WatchProgress {
+    user_id: String,
+    series_id: String,
+    episode_id: String,
+    episode_index: u32,
+    total_episodes: u32,
+    position_sec: f64,
+    duration_sec: f64,
+    updated_at: i64,
+}
+
+impl WatchProgress {
+    fn parse(input: &Value) -> Result<Self, ServiceError> {
+        let invalid = || ServiceError::new("INVALID_REQUEST", "观看进度数据无效");
+        let progress: Self = serde_json::from_value(input.clone()).map_err(|_| invalid())?;
+        if !valid_id(&progress.user_id)
+            || !valid_id(&progress.series_id)
+            || progress.series_id.parse::<u64>().is_err()
+            || !valid_id(&progress.episode_id)
+            || progress.episode_index == 0
+            || progress.total_episodes == 0
+            || !progress.position_sec.is_finite()
+            || !progress.duration_sec.is_finite()
+            || progress.duration_sec < 0.001
+            || progress.position_sec < 0.001
+            || progress.updated_at <= 0
+        {
+            return Err(invalid());
+        }
+        Ok(progress)
+    }
+
+    fn position_ms(&self) -> i64 {
+        (self.position_sec.min(self.duration_sec) * 1000.0).round() as i64
+    }
+
+    fn payload(&self) -> Value {
+        let position = self.position_ms();
+        let duration = (self.duration_sec * 1000.0).round() as i64;
+        json!({
+            "books": [{
+                "book_id": self.series_id,
+                "item_id": self.episode_id,
+                "book_type": 2,
+                "vid_index": self.episode_index,
+                "episode_count": self.total_episodes,
+                "current_play_time": position,
+                "current_total_time": duration,
+                "player_cumulative_total_duration": position,
+                "progress_rate": format!("{:.4}", position as f64 / duration as f64),
+                "read_timestamp_ms": self.updated_at,
+                "check_timestamp": true
+            }],
+            "write_mode": 1
+        })
+    }
+}
+
+async fn upload_cloud_progress(input: &Value) -> Result<Value, ServiceError> {
+    let progress = WatchProgress::parse(input)?;
+    let account_required =
+        || ServiceError::new("AUTH_REQUIRED", "请登录保存这条观看进度的红果账号");
+    let (cookie, session) = {
+        let guard = state().lock().expect("auth state lock");
+        if guard.pending_verification
+            || !guard
+                .user
+                .as_ref()
+                .is_some_and(|user| user.user_id == progress.user_id)
+        {
+            return Err(account_required());
+        }
+        let cookie = account_cookie_from(&guard.cookies);
+        if cookie.is_empty() {
+            return Err(account_required());
+        }
+        (cookie, guard.cloud_sync_session.clone())
+    };
+    let operation = sync_cloud_progress(&cookie, &progress);
+    tokio::select! {
+        biased;
+        _ = session.cancelled() => Err(account_required()),
+        result = operation => result,
+    }
+}
+
+fn cloud_progress_result(response: &Value) -> Result<(), ServiceError> {
+    match integer(response.get("code")) {
+        Some(0)
+            if response["data"]
+                .get("error_code")
+                .is_none_or(|value| integer(Some(value)) == Some(0)) =>
+        {
+            Ok(())
+        }
+        Some(100) => Err(ServiceError::new(
+            "CLOUD_RATE_LIMIT",
+            "红果暂时限制进度同步",
+        )),
+        Some(code) => Err(ServiceError::new(
+            "CLOUD_PROGRESS_REJECTED",
+            format!("红果未接收观看进度（{code}）"),
+        )),
+        None => Err(ServiceError::new(
+            "INVALID_RESPONSE",
+            "红果进度同步响应缺少结果",
+        )),
+    }
+}
+
+async fn fetch_cloud_progress(
+    cookie: &str,
+    series_id: &str,
+) -> Result<Option<Value>, ServiceError> {
+    let series_number = series_id
+        .parse::<u64>()
+        .map_err(|_| ServiceError::new("INVALID_REQUEST", "剧集编号无效"))?;
+    let response = metadata_protocol::account_request(
+        "/reading/bookapi/read_progress/get/v",
+        vec![],
+        cookie,
+        Some(json!({ "book_ids": { "2": [series_number] } })),
+    )
+    .await?;
+    cloud_progress_result(&response)?;
+    let rows = response
+        .get("video_data")
+        .or_else(|| response["data"].get("video_data"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| ServiceError::new("INVALID_RESPONSE", "红果进度响应缺少记录列表"))?;
+    Ok(rows
+        .iter()
+        .find(|row| text(row.get("series_id")) == series_id)
+        .cloned())
+}
+
+async fn sync_cloud_progress(
+    cookie: &str,
+    progress: &WatchProgress,
+) -> Result<Value, ServiceError> {
+    if let Some(row) = fetch_cloud_progress(cookie, &progress.series_id).await? {
+        let cloud_timestamp = integer(row.get("last_watch_time"))
+            .ok_or_else(|| ServiceError::new("INVALID_RESPONSE", "红果进度记录缺少观看时间"))?;
+        if cloud_timestamp >= progress.updated_at {
+            return Ok(json!({ "status": "up-to-date" }));
+        }
+    }
+    let response = metadata_protocol::account_request(
+        "/reading/bookapi/read_progress/upload/v1/",
+        vec![],
+        cookie,
+        Some(progress.payload()),
+    )
+    .await?;
+    cloud_progress_result(&response)?;
+
+    let row = fetch_cloud_progress(cookie, &progress.series_id).await?;
+    if row.is_some_and(|row| {
+        integer(row.get("last_watch_time")).is_some_and(|time| time >= progress.updated_at)
+            && text(row.get("vid")) == progress.episode_id
+            && integer(row.get("current_play_time")) == Some(progress.position_ms())
+    }) {
+        Ok(json!({ "status": "uploaded" }))
+    } else {
+        Err(ServiceError::new(
+            "CLOUD_PROGRESS_PENDING",
+            "红果尚未返回更新后的观看进度",
+        ))
+    }
+}
+
+fn merge_cloud_history(mut items: Vec<Value>, progress: &[Value], details: &[Value]) -> Vec<Value> {
+    let mut indexes: HashMap<String, usize> = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| (text(item.get("seriesId")), index))
+        .collect();
+    let details: HashMap<String, &Value> = details
+        .iter()
+        .map(|row| {
+            (
+                text(row.get("book_id").or_else(|| row.get("series_id"))),
+                row,
+            )
+        })
+        .collect();
+    for row in progress {
+        let series_id = text(row.get("series_id"));
+        let episode_id = text(row.get("vid"));
+        let (Some(watched_at), Some(index), Some(position), Some(count)) = (
+            integer(row.get("last_watch_time")).filter(|value| *value > 0),
+            integer(row.get("vid_index")).filter(|value| *value > 0),
+            integer(row.get("current_play_time")).filter(|value| *value >= 0),
+            integer(row.get("episode_count")).filter(|value| *value > 0),
+        ) else {
+            continue;
+        };
+        if !valid_id(&series_id) || !valid_id(&episode_id) {
+            continue;
+        }
+        let index_in_history = if let Some(index) = indexes.get(&series_id) {
+            *index
+        } else {
+            let details = details.get(&series_id).copied();
+            let title = details
+                .map(|row| text(row.get("book_name")))
+                .filter(|title| !title.is_empty());
+            let cover = catalog_cover(details.and_then(|row| row.get("thumb_url")));
+            let next = items.len();
+            indexes.insert(series_id.clone(), next);
+            items.push(json!({
+                "seriesId": series_id,
+                "title": title.unwrap_or_else(|| "剧名暂未加载".into()),
+                "cover": cover,
+            }));
+            next
+        };
+        let item = &mut items[index_in_history];
+        if integer(item.get("watchedAt")).is_some_and(|stamp| stamp > watched_at) {
+            continue;
+        }
+        item["episodeId"] = json!(episode_id);
+        item["episodeIndex"] = json!(index);
+        item["totalEpisodes"] = json!(count);
+        item["positionSec"] = json!(position as f64 / 1000.0);
+        item["watchedAt"] = json!(watched_at);
+    }
+    items.sort_by_key(|item| std::cmp::Reverse(integer(item.get("watchedAt"))));
+    items
+}
+
+async fn fetch_legacy_cloud_history(cookie: &str) -> Result<Value, ServiceError> {
     let payload = metadata_protocol::account(
         "/reading/bookapi/read_history/list/v1/",
         vec![
@@ -903,10 +1151,76 @@ async fn fetch_cloud_history() -> Result<Value, ServiceError> {
             ("is_first_load".into(), "true".into()),
             ("query_soft_deleted".into(), "false".into()),
         ],
-        &cookie,
+        cookie,
     )
     .await?;
+    cloud_progress_result(&payload)?;
     Ok(cloud_history(&payload))
+}
+
+async fn fetch_cloud_history() -> Result<Value, ServiceError> {
+    let cookie = account_cookie();
+    let (legacy, progress) = tokio::join!(
+        fetch_legacy_cloud_history(&cookie),
+        metadata_protocol::account(
+            "/reading/bookapi/read_progress/list/v1/",
+            vec![
+                ("book_types".into(), "2".into()),
+                ("limit".into(), "50".into())
+            ],
+            &cookie,
+        )
+    );
+    let progress = progress.and_then(|payload| {
+        cloud_progress_result(&payload)?;
+        if !payload["video_data"].is_array() {
+            return Err(ServiceError::new(
+                "INVALID_RESPONSE",
+                "红果观看记录响应缺少进度列表",
+            ));
+        }
+        Ok(payload)
+    });
+    let (legacy, progress) = match (legacy, progress) {
+        (Ok(legacy), Ok(progress)) => (legacy, progress),
+        (Ok(legacy), Err(_)) => return Ok(legacy),
+        (Err(_), Ok(progress)) => (json!({ "items": [] }), progress),
+        (Err(error), Err(_)) => return Err(error),
+    };
+    let items = legacy["items"].as_array().cloned().unwrap_or_default();
+    let progress = progress["video_data"]
+        .as_array()
+        .expect("validated video_data");
+    let known: std::collections::HashSet<&str> = items
+        .iter()
+        .filter_map(|item| item["seriesId"].as_str())
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let missing: Vec<String> = progress
+        .iter()
+        .map(|row| text(row.get("series_id")))
+        .filter(|id| valid_id(id) && !known.contains(id.as_str()) && seen.insert(id.clone()))
+        .collect();
+    let details = fetch_cloud_details(&cookie, &missing)
+        .await
+        .unwrap_or_default();
+    Ok(json!({ "items": merge_cloud_history(items, progress, &details) }))
+}
+
+async fn fetch_cloud_details(cookie: &str, ids: &[String]) -> Result<Vec<Value>, ServiceError> {
+    let mut details = Vec::new();
+    for chunk in ids.chunks(20) {
+        let payload = metadata_protocol::account(
+            "/reading/bookapi/multi-detail/v1/",
+            vec![("book_id".into(), chunk.join(","))],
+            cookie,
+        )
+        .await?;
+        if let Some(rows) = payload["data"].as_array() {
+            details.extend(rows.iter().cloned());
+        }
+    }
+    Ok(details)
 }
 
 async fn fetch_cloud_bookshelf() -> Result<Value, ServiceError> {
@@ -936,18 +1250,7 @@ async fn fetch_cloud_bookshelf() -> Result<Value, ServiceError> {
             }
         }
     }
-    let mut details = Vec::new();
-    for chunk in ids.chunks(20) {
-        let detail_payload = metadata_protocol::account(
-            "/reading/bookapi/multi-detail/v1/",
-            vec![("book_id".into(), chunk.join(","))],
-            &cookie,
-        )
-        .await?;
-        if let Some(rows) = detail_payload.get("data").and_then(Value::as_array) {
-            details.extend(rows.iter().cloned());
-        }
-    }
+    let details = fetch_cloud_details(&cookie, &ids).await?;
     let combined = json!({
         "data": shelf_payload.get("data").cloned().unwrap_or(Value::Null),
         "details": details,
@@ -967,6 +1270,8 @@ fn fixture(_: &Value) -> Option<&Value> {
 
 fn clear_session() -> Value {
     let mut guard = state().lock().expect("auth state lock");
+    guard.cloud_sync_session.cancel();
+    guard.cloud_sync_session = CancellationToken::new();
     guard.cookies.clear();
     guard.qr_jars.clear();
     guard.user = None;
@@ -977,8 +1282,7 @@ fn clear_session() -> Value {
     json!({ "loggedIn": false, "persistent": credentials::available(), "pendingVerification": false })
 }
 
-/// Handles the same account routes as `service/server.cjs`. Response fixtures
-/// are compiled only into tests; release builds always use the live transport.
+/// Handles native account routes. Response fixtures are compiled only into tests.
 pub(crate) async fn handle(path: &str, input: Value) -> Result<Value, ServiceError> {
     match path {
         "/auth/status" => restore_session().await,
@@ -1021,6 +1325,7 @@ pub(crate) async fn handle(path: &str, input: Value) -> Result<Value, ServiceErr
             let captcha = input.get("captcha").cloned().unwrap_or(Value::Null);
             sms_login(&mobile, &code, &captcha).await
         }
+        "/auth/cloud-progress" => upload_cloud_progress(&input).await,
         "/auth/cloud-history" => {
             if let Some(payload) = fixture(&input) {
                 return Ok(cloud_history(payload));
@@ -1084,6 +1389,63 @@ mod tests {
                 .as_bool()
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn merges_recent_cloud_progress_with_earlier_history() {
+        let legacy = vec![
+            json!({ "seriesId": "123", "title": "已有剧集", "episodeId": "456", "episodeIndex": 1, "watchedAt": 1000 }),
+            json!({ "seriesId": "124", "title": "较早历史", "episodeId": "460", "watchedAt": 1500 }),
+            json!({ "seriesId": "125", "title": "较新历史", "episodeId": "461", "episodeIndex": 3, "watchedAt": 3500 }),
+        ];
+        let progress = vec![
+            json!({ "series_id": 123, "vid": 457, "vid_index": 2, "current_play_time": 14125, "episode_count": 8, "last_watch_time": 2000 }),
+            json!({ "series_id": 126, "vid": 462, "vid_index": 1, "current_play_time": 21250, "episode_count": 8, "last_watch_time": 3000 }),
+            json!({ "series_id": 125, "vid": 463, "vid_index": 1, "current_play_time": 30000, "episode_count": 8, "last_watch_time": 2000 }),
+        ];
+        let details = [json!({ "book_id": 126, "book_name": "新观看剧集" })];
+        let entries = merge_cloud_history(legacy, &progress, &details);
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0]["episodeId"], "461");
+        assert_eq!(entries[1]["title"], "新观看剧集");
+        assert_eq!(entries[2]["episodeId"], "457");
+        assert_eq!(entries[2]["episodeIndex"], 2);
+        assert_eq!(entries[2]["positionSec"], 14.125);
+        assert_eq!(entries[3]["title"], "较早历史");
+    }
+
+    #[test]
+    fn progress_upload_preserves_ids_and_uses_milliseconds() {
+        let mut input = json!({
+            "userId": "123",
+            "seriesId": "7589508937906781234",
+            "episodeId": "7599801634175074321",
+            "episodeIndex": 2,
+            "totalEpisodes": 4,
+            "positionSec": 10.125,
+            "durationSec": 40.5,
+            "updatedAt": 1760000000123_i64,
+        });
+        let payload = WatchProgress::parse(&input).unwrap().payload();
+        let row = &payload["books"][0];
+        assert_eq!(payload["write_mode"], 1);
+        assert_eq!(row["book_id"], "7589508937906781234");
+        assert_eq!(row["item_id"], "7599801634175074321");
+        assert_eq!(row["vid_index"], 2);
+        assert_eq!(row["current_play_time"], 10125);
+        assert_eq!(row["current_total_time"], 40500);
+        assert_eq!(row["progress_rate"], "0.2500");
+        input["episodeId"] = json!(7599801634175074321_i64);
+        assert!(WatchProgress::parse(&input).is_err());
+    }
+
+    #[test]
+    fn progress_upload_reports_rate_limit_and_business_errors() {
+        assert!(cloud_progress_result(&json!({ "code": 0 })).is_ok());
+        let limited = cloud_progress_result(&json!({ "code": 100 })).unwrap_err();
+        assert_eq!(limited.code, "CLOUD_RATE_LIMIT");
+        assert!(cloud_progress_result(&json!({ "code": 0, "data": { "error_code": 1 } })).is_err());
+        assert!(cloud_progress_result(&json!({})).is_err());
     }
 
     #[test]

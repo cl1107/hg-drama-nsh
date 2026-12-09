@@ -13,7 +13,7 @@ import { HistoryView } from "./src/features/history/HistoryView";
 import { DownloadsView } from "./src/features/downloads/DownloadsView";
 import { currentAccount, LoginView, refreshAccountStatus } from "./src/features/auth/LoginView";
 import { SettingsView } from "./src/features/settings/SettingsView";
-import { getSavedProgress, loadUserData, preferences, updatePreferences } from "./src/stores/user-data";
+import { getSavedProgress, loadUserData, preferences, startWatchProgressSync, updatePreferences } from "./src/stores/user-data";
 import {
   applyOtaUpdate,
   availableOta,
@@ -39,6 +39,7 @@ function App() {
   const collapsed = () => preferences().sidebarCollapsed;
   const toast = signal("");
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  startWatchProgressSync();
   void loadUserData("guest").then(() => refreshAccountStatus());
   void checkOtaUpdate({ silent: true });
   const notify = (message: string) => {

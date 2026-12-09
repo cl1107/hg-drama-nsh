@@ -5,7 +5,7 @@ import { Button, FilterChip } from "../../ui/controls";
 import { Icon, IconButton, type IconName } from "../../ui/icons";
 import * as playbackSession from "./session";
 import type { Playback } from "./session";
-import { preferences, updatePreferences, subscriptions, isFavorite, isLiked, isSubscribed, recordWatchProgress, toggleFavorite, toggleLike, toggleSubscription, type QualityOption, type DanmakuFontWeight, type DanmakuSpeed } from "../../stores/user-data";
+import { preferences, updatePreferences, subscriptions, isFavorite, isLiked, isSubscribed, historyAccountKey, recordWatchProgress, toggleFavorite, toggleLike, toggleSubscription, type QualityOption, type DanmakuFontWeight, type DanmakuSpeed } from "../../stores/user-data";
 import { servicePost } from "../../service-client";
 import { startEpisodeDownload } from "./session";
 import { createRecommendationFeed, type Recommendation, type RecommendationChannel } from "../recommend/feed";
@@ -38,6 +38,8 @@ export function GlobalPlayer(props: { recommend?: boolean; active?: boolean; onN
  let previousWindowMode: WindowMode = "normal";
  let managedWindowFullscreen = false;
  let player: PlayerVideoRef | undefined, episodesList: ListRef | undefined, episodesViewportReady = false, pendingEpisodeCenter = false, disposed = false, lastSaved = 0, lastPlayback: Playback | null = null, ended = "", wheel = 0, lastWheel = 0;
+ let lastProgressAccount = "";
+ let lastProgressAt = 0;
  let idleTimer: ReturnType<typeof setTimeout> | undefined;
  let episodeScrollTimer: ReturnType<typeof setTimeout> | undefined;
  let lastMousePos: { x: number; y: number } | null = null;
@@ -153,8 +155,8 @@ export function GlobalPlayer(props: { recommend?: boolean; active?: boolean; onN
  const summary = () => { const item = ready(); return item ? { seriesId:item.seriesId, title:item.title, cover:item.cover ?? current()?.cover ?? "", episodes:item.episodes.length } : null; };
  const flush = () => {
   const item = lastPlayback;
-  if (!item || duration() <= 0 || position() <= 0) return;
-  recordWatchProgress({seriesId:item.seriesId,title:item.title,cover:item.cover ?? current()?.cover ?? "",episodeId:item.episode.episodeId,episodeIndex:item.episode.index,totalEpisodes:item.episodes.length,positionSec:position(),durationSec:duration()});
+  if (!item || lastProgressAccount !== historyAccountKey() || duration() <= 0 || position() <= 0) return;
+  recordWatchProgress({seriesId:item.seriesId,title:item.title,cover:item.cover ?? current()?.cover ?? "",episodeId:item.episode.episodeId,episodeIndex:item.episode.index,totalEpisodes:item.episodes.length,positionSec:position(),durationSec:duration()}, lastProgressAt);
  };
  function play(item: Recommendation, episodeId?: string) {
   flush(); current.set(item); position.set(0); duration.set(0); failure.set(""); paused.set(false); ended = ""; lastPlayback = null;
@@ -312,8 +314,19 @@ export function GlobalPlayer(props: { recommend?: boolean; active?: boolean; onN
   }}>
   <If when={!!current()?.cover && !ready()}><Image src={current()?.cover ?? ""} class="absolute inset-0 opacity-25" style={{width:"100%",height:"100%",objectFit:"contain"}} /></If>
   <If when={ready()}>{item => <PlayerVideo testID="global-video" codec={item().codec} ref={node => player=node} src={item().mediaUrl} paused={mediaPaused()} muted={muted()} rate={rate()} class="absolute inset-0" style={{width:"100%",height:"100%"}}
-   onLoad={event => {duration.set(event.duration);failure.set("");lastPlayback=item();const initial=item().initialPositionSec;if(typeof initial === "number" && initial>0 && initial<event.duration-2)player?.seek(initial);}}
-   onProgress={event => {position.set(event.currentTime);duration.set(event.duration);lastPlayback=item();if(Date.now()-lastSaved>2500){lastSaved=Date.now();flush();}}}
+   onLoad={event => {lastProgressAccount="";lastProgressAt=0;duration.set(event.duration);failure.set("");lastPlayback=item();const initial=item().initialPositionSec;if(typeof initial === "number" && initial>0 && initial<event.duration-2)player?.seek(initial);}}
+   onProgress={event => {
+    if (!active()) return;
+    position.set(event.currentTime);
+    duration.set(event.duration);
+    lastPlayback = item();
+    lastProgressAccount = historyAccountKey();
+    lastProgressAt = Date.now();
+    if (lastProgressAt - lastSaved > 2500) {
+      lastSaved = lastProgressAt;
+      flush();
+    }
+   }}
    onError={event => { failure.set("本集播放失败，请重试或切换短剧");paused.set(true); }}
    onEnd={() => {const active=item();if(ended===active.episode.episodeId)return;ended=active.episode.episodeId;flush();const next=nextEpisode();if(preferences().autoPlayNext && next)selectEpisode(next.episodeId);else paused.set(true);}}
   />}</If>

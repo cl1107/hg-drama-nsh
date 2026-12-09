@@ -467,3 +467,72 @@ test("startup OTA banner allows immediate update directly from main screen", asy
   expect(downloadCalls).toBe(1);
   expect(restartCalls).toBe(1);
 });
+
+test("retries saved cloud progress for the signed-in account and clears it after confirmation", async () => {
+  const userId = "12345";
+  const historyKey = `hg:user:${userId}:history:v1`;
+  const otherHistoryKey = "hg:user:98765:history:v1";
+  const progress = {
+    seriesId: candidate.id,
+    title: candidate.title,
+    cover: "",
+    episodeId: "7503745441910017050",
+    episodeIndex: 2,
+    totalEpisodes: 76,
+    positionSec: 18.25,
+    durationSec: 63,
+    updatedAt: 1760000000123,
+    completed: false,
+    pendingCloudSync: true,
+  };
+  const app = await open("./App.tsx", {
+    platform: "macos",
+    width: 1480,
+    height: 820,
+    clock: {},
+    storage: {
+      [historyKey]: JSON.stringify([progress]),
+      [otherHistoryKey]: JSON.stringify([{ ...progress, seriesId: "7503745441910017051" }]),
+    },
+    network: {
+      ...routes,
+      [`GET ${serviceConfig.baseUrl}/auth/status`]: {
+        status: 200,
+        body: JSON.stringify({ loggedIn: true, user: { userId, nickname: "同步测试账号" } }),
+      },
+      [`GET ${serviceConfig.baseUrl}/auth/cloud-history`]: { status: 200, body: '{"items":[]}' },
+      [`GET ${serviceConfig.baseUrl}/auth/cloud-bookshelf`]: { status: 200, body: '{"items":[]}' },
+      [`POST ${serviceConfig.baseUrl}/auth/cloud-progress`]: (() => {
+        let attempts = 0;
+        return () => ++attempts === 1
+          ? { status: 502, body: '{"message":"连接超时"}' }
+          : { status: 200, body: '{"status":"uploaded"}' };
+      })(),
+    },
+  });
+
+  await app.waitFor("同步测试账号");
+  await app.press("历史/收藏/点赞");
+  await app.press("云端历史");
+  await app.waitFor("1 条观看记录待同步");
+  const uploads = () => app.requests().filter(request => request.url === `${serviceConfig.baseUrl}/auth/cloud-progress`);
+  await app.waitUntil(() => uploads().length === 1, { timeout: 10000 });
+  expect(app.storage()[historyKey]).toContain('"pendingCloudSync":true');
+
+  await app.clock?.fastForward(126000);
+  await app.waitUntil(() => uploads().length === 2, { timeout: 10000 });
+  await app.waitFor("1 条观看记录待同步", { state: "gone" });
+  await app.waitUntil(() => !app.storage()[historyKey]?.includes("pendingCloudSync"));
+  const expectedUpload = {
+    userId,
+    seriesId: progress.seriesId,
+    episodeId: progress.episodeId,
+    episodeIndex: progress.episodeIndex,
+    totalEpisodes: progress.totalEpisodes,
+    positionSec: progress.positionSec,
+    durationSec: progress.durationSec,
+    updatedAt: progress.updatedAt,
+  };
+  expect(uploads().map(request => JSON.parse(request.body ?? "null"))).toEqual([expectedUpload, expectedUpload]);
+  expect(app.storage()[otherHistoryKey]).toContain('"pendingCloudSync":true');
+});

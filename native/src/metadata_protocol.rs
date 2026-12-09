@@ -746,14 +746,25 @@ pub(crate) async fn metadata(
 
 pub(crate) async fn account(
     api: &str,
+    fields: Fields,
+    cookie: &str,
+) -> Result<Value, ServiceError> {
+    account_request(api, fields, cookie, None).await
+}
+
+pub(crate) async fn account_request(
+    api: &str,
     mut fields: Fields,
     cookie: &str,
+    body: Option<Value>,
 ) -> Result<Value, ServiceError> {
     if !matches!(
         api,
         "/reading/user/info/v1/"
             | "/reading/bookapi/read_history/list/v1/"
             | "/reading/bookapi/read_progress/list/v1/"
+            | "/reading/bookapi/read_progress/get/v"
+            | "/reading/bookapi/read_progress/upload/v1/"
             | "/reading/bookapi/multi-detail/v1/"
             | "/reading/bookapi/bookshelf/video/list/v"
             | "/reading/bookapi/bookshelf/video/info/v"
@@ -771,7 +782,7 @@ pub(crate) async fn account(
         cookie.set_sensitive(true);
         headers.insert("cookie", cookie);
     }
-    request(api, fields, None, headers, &device, false).await
+    request(api, fields, body, headers, &device, false).await
 }
 
 #[cfg(test)]

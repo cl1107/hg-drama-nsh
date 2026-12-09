@@ -433,9 +433,12 @@ async fn dispatch(
         "/detail" => media::details(identifier(&input["seriesId"], "剧集编号无效")?).await,
         "/search" | "/discover/category" | "/discover/rank" => catalog::handle(path, input).await,
         "/danmaku" => danmaku::handle(path, input).await,
-        "/auth/qr" | "/auth/poll" | "/auth/sms/send" | "/auth/sms/login" | "/auth/logout" => {
-            auth::handle(path, input).await
-        }
+        "/auth/qr"
+        | "/auth/poll"
+        | "/auth/sms/send"
+        | "/auth/sms/login"
+        | "/auth/logout"
+        | "/auth/cloud-progress" => auth::handle(path, input).await,
         "/keep-awake" => service.keep_awake(input["active"] == true),
         "/downloads/play" => {
             let (data, metadata) = service
