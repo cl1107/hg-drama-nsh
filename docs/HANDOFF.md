@@ -4,7 +4,8 @@
 
 - 应用版本升至 **0.2.4** / 构建号 20。独立播放页铺满侧栏右侧，剧名和集数只在顶部显示，简介按需展开。窗口内用暗化模糊封面填充画面外区域，缺封面时使用深灰底。全屏保持黑底。macOS ByteVC2 按视频显示比例绘制，避免把黑边写入图像。该绘制在 Rust 宿主内，必须随安装包发布，不能靠 OTA 热更新。
 - NSH 0.8.0 的 check、build、应用回归 16 项及 Rust 画面尺寸测试通过。macOS 原生测试窗口检查了横竖屏、1200×794 和 960×640 布局、简介和折叠侧栏。真实 ByteVC2 1080p 验证了画面、暂停、跳转及结束事件。
-- 下一步：推送 `v0.2.4` 触发 Desktop packages，并用 `./tools/package-macos` 替换本机 `/Applications/红果短剧-NSH.app`。
+- 已推送 `v0.2.4`（`5dcf15d`）触发 Desktop packages。`./tools/package-macos` 已替换本机 `/Applications/红果短剧-NSH.app`（旧包为 0.2.3 / 19）。`codesign --verify --deep --strict` 通过；宿主为 arm64，无 Node 后端；包内 `libmpv` 为 `mpv v0.42.0`（`mpv_client_api_version = 2.6`），含 `bvc2`。
+- 下一步：实机打开安装版验收播放页通栏布局与 ByteVC2 画面；等 Actions 发布成功后核对 GitHub Release。
 
 ## 2026-12-08 观看进度同步
 
