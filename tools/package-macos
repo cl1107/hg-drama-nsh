@@ -15,6 +15,7 @@ output=$(mktemp -d "$root/.nsh/out/macos.XXXXXX")
 
 # macOS 27 rejects some compile-time Rust libraries after Cargo's debug-info strip.
 CARGO_PROFILE_RELEASE_STRIP=${CARGO_PROFILE_RELEASE_STRIP:-none} \
+  CARGO_PROFILE_RUNNER_STRIP=${CARGO_PROFILE_RUNNER_STRIP:-none} \
   NSH_RUNTIME=${NSH_RUNTIME:-"$nsh_home/runtime"} "$nsh_cli" package --target macos --out "$output" .
 app="$output/红果短剧-NSH.app"
 resources="$app/Contents/Resources"

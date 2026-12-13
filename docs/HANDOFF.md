@@ -1,5 +1,16 @@
 # 开发交接
 
+## 2026-12-14 NSH 0.9.0 升级与两机安装替换
+
+- 项目 CLI、`nsh-core`、`nsh-platform-macos`、桌面打包与 OTA 工作流从 0.8.0 升到 **0.9.0 (24aaed6)**。官方 macOS arm64 发行档 SHA-256 `eed54ce5bdcafee33fcc99d63203b5bfcae478cb805c72df35c8b65aa27a9913` 已校验；Windows / Linux 发行档摘要同步更新。[NSH v0.9.0](https://github.com/longbridge/nsh/releases/tag/v0.9.0)
+- NSH 0.9.0 将 `nsh package` 切到 `[profile.runner]`（默认 `strip = true`），在 macOS 27.2.1 上会导致编译期 proc-macro（`encoding_rs` → `rustversion`）加载失败；已在 [tools/package-macos](../tools/package-macos) 补充 `CARGO_PROFILE_RUNNER_STRIP=none`。
+- `./tools/nsh check`、`./tools/nsh build`、Rust 离线单测 42/42（2 项在线测试默认跳过）及 TSX 回归测试（`App.test.tsx` 16/16、`session.test.tsx` 2/2、`resolver.test.tsx` 8/8）全部通过。
+- `./tools/package-macos` 生成临时签名的 `0.2.4` / 构建号 20 包（未递增应用版本，也未发布新 Release/OTA），`codesign --verify --deep --strict` 通过；包内 `libmpv` 为 `mpv v0.42.0`（`mpv_client_api_version = 2.6`），含 `bvc2`，21 个动态库。
+- 两台机器均已替换 `/Applications/红果短剧-NSH.app` 并通过严格签名校验：
+  - `mbp`（本机 `cl-mbp.local`）：旧包 0.2.4 / 20（NSH 0.8.0）→ 新包 0.2.4 / 20（NSH 0.9.0）；`~/.nsh` 同步更新为 0.9.0（`~/.local/bin/nsh` 指向不变）。
+  - `mini`（`cldeMac-Mini.local`）：旧包 0.2.3 / 19（NSH 0.8.0）→ 新包 0.2.4 / 20（NSH 0.9.0）。Mini 未装 NSH CLI，未新装。
+- 下一步：在两台机器实机打开新版 `/Applications/红果短剧-NSH.app` 验收启动、播放页通栏布局与 ByteVC2 画面；若需发布含 NSH 0.9.0 的双平台 Release，可递增版本后打新标签。
+
 ## 2026-12-13 发布 v0.2.4
 
 - 应用版本升至 **0.2.4** / 构建号 20。独立播放页铺满侧栏右侧，剧名和集数只在顶部显示，简介按需展开。窗口内用暗化模糊封面填充画面外区域，缺封面时使用深灰底。全屏保持黑底。macOS ByteVC2 按视频显示比例绘制，避免把黑边写入图像。该绘制在 Rust 宿主内，必须随安装包发布，不能靠 OTA 热更新。
