@@ -1,6 +1,6 @@
 import { signal, View, Text, Image, List, Scroll, cleanup, effect, untracked, keymap, Clipboard, token, type ListRef } from "nsh";
 import { currentWindow, isAvailable, type WindowMode } from "nsh/desktop";
-import { Button as BaseButton, Slider, Sheet, Input } from "nsh/base";
+import { Button as BaseButton, Popover, Slider, Sheet, Input } from "nsh/base";
 import { Button, FilterChip } from "../../ui/controls";
 import { Icon, IconButton, type IconName } from "../../ui/icons";
 import * as playbackSession from "./session";
@@ -45,6 +45,9 @@ export function GlobalPlayer(props: { recommend?: boolean; active?: boolean; onN
  let lastMousePos: { x: number; y: number } | null = null;
  let hiddenAt = 0;
  const fullscreen = () => active() && videoFullscreen();
+ const windowedPlayer = () => !props.recommend && !fullscreen();
+ const introOpen = signal(false);
+ const overlayOpen = () => panel() !== null || introOpen();
  const clearIdleTimer = () => {
   if (idleTimer !== undefined) {
    clearTimeout(idleTimer);
@@ -53,10 +56,10 @@ export function GlobalPlayer(props: { recommend?: boolean; active?: boolean; onN
  };
  const scheduleFullscreenHide = () => {
   clearIdleTimer();
-  if (!fullscreen() || panel() !== null || disposed) return;
+  if (!fullscreen() || overlayOpen() || disposed) return;
   idleTimer = setTimeout(() => {
    idleTimer = undefined;
-   if (!fullscreen() || panel() !== null || disposed) return;
+   if (!fullscreen() || overlayOpen() || disposed) return;
    hiddenAt = Date.now();
    fullscreenControlsVisible.set(false);
   }, FULLSCREEN_IDLE_HIDE_MS);
@@ -66,7 +69,7 @@ export function GlobalPlayer(props: { recommend?: boolean; active?: boolean; onN
   if (!fullscreenControlsVisible()) fullscreenControlsVisible.set(true);
   scheduleFullscreenHide();
  };
- const showControls = () => panel() !== null || (fullscreen() ? fullscreenControlsVisible() : hovered());
+ const showControls = () => overlayOpen() || (fullscreen() ? fullscreenControlsVisible() : hovered());
  const setFullscreen = (next: boolean) => {
   if (next === videoFullscreen()) return;
   if (next) {
@@ -104,6 +107,9 @@ export function GlobalPlayer(props: { recommend?: boolean; active?: boolean; onN
   : feed.items();
  const visible = () => candidates().filter(item => !hidden.has(item.id));
  const ready = () => { const state = playbackState(); return state.kind === "ready" && (!props.recommend || state.playback.seriesId === current()?.id) ? state.playback : null; };
+ effect(() => {
+  if (!ready()?.intro) introOpen.set(false);
+ });
  const orderedEpisodes = () => {
   const list = ready()?.episodes ?? [];
   return episodeOrder() === "desc" ? [...list].reverse() : list;
@@ -253,7 +259,7 @@ export function GlobalPlayer(props: { recommend?: boolean; active?: boolean; onN
  // 全屏无操作时自动隐藏控制 UI，打开面板或退出全屏时暂停/清除计时。
  effect(() => {
   const isFs = fullscreen();
-  const hasPanel = panel() !== null;
+  const hasPanel = overlayOpen();
   if (!isFs) {
    clearIdleTimer();
    fullscreenControlsVisible.set(true);
@@ -285,7 +291,7 @@ export function GlobalPlayer(props: { recommend?: boolean; active?: boolean; onN
  cleanup(() => { disposed = true; clearIdleTimer(); clearEpisodeScrollTimer(); stopModeListener?.(); setFullscreen(false); flush(); feed.cancel(); cancelPlayback(); void servicePost("/keep-awake", { active: false }).catch(() => {}); });
  if(props.recommend)void changeTab("推荐");
  function Action(action: { icon: IconName; label: string; active?: boolean; onPress: () => void; disabled?: boolean }) {
-  return <View class="items-center gap-0.5"><IconButton icon={action.icon} label={action.label} active={action.active} media size={48} onPress={action.onPress} disabled={action.disabled} /><Text class="text-xs text-media-foreground">{action.label}</Text></View>;
+  return <View class="items-center gap-0.5"><IconButton icon={action.icon} label={action.label} active={action.active} media size={props.recommend ? 48 : 40} onPress={action.onPress} disabled={action.disabled} /><Text class="text-xs text-media-foreground">{action.label}</Text></View>;
  }
  function Surface() { return <View
   onMouseEnter={() => { hovered.set(true); revealFullscreenControls(); }}
@@ -304,7 +310,8 @@ export function GlobalPlayer(props: { recommend?: boolean; active?: boolean; onN
   onMouseUp={() => revealFullscreenControls()}
   style={{ cursor: fullscreen() && !showControls() ? "none" : "default" }}
   testID={props.recommend ? "recommendation-page" : "global-player"}
-  class="flex-1 relative overflow-hidden bg-media-background"
+  class="flex-1 relative overflow-hidden"
+  classList={{ "bg-media-stage": windowedPlayer(), "bg-media-background": !windowedPlayer() }}
   onWheel={event => {
    revealFullscreenControls();
    if (!props.recommend || Math.abs(event.delta.x) > Math.abs(event.delta.y) || panel()) return;
@@ -312,6 +319,9 @@ export function GlobalPlayer(props: { recommend?: boolean; active?: boolean; onN
    wheel += event.delta.y * (event.deltaMode === "lines" ? 30 : 1);
    if (Math.abs(wheel)>80) { lastWheel=now; const direction=wheel>0?1:-1;wheel=0;void step(direction); }
   }}>
+  <If when={windowedPlayer() ? ready()?.cover : undefined}>{cover =>
+   <Image src={cover()} class="absolute inset-0" style={{width:"100%",height:"100%",objectFit:"cover",filter:"blur(56px)",opacity:0.22,pointerEvents:"none"}} />
+  }</If>
   <If when={!!current()?.cover && !ready()}><Image src={current()?.cover ?? ""} class="absolute inset-0 opacity-25" style={{width:"100%",height:"100%",objectFit:"contain"}} /></If>
   <If when={ready()}>{item => <PlayerVideo testID="global-video" codec={item().codec} ref={node => player=node} src={item().mediaUrl} paused={mediaPaused()} muted={muted()} rate={rate()} class="absolute inset-0" style={{width:"100%",height:"100%"}}
    onLoad={event => {lastProgressAccount="";lastProgressAt=0;duration.set(event.duration);failure.set("");lastPlayback=item();const initial=item().initialPositionSec;if(typeof initial === "number" && initial>0 && initial<event.duration-2)player?.seek(initial);}}
@@ -373,15 +383,36 @@ export function GlobalPlayer(props: { recommend?: boolean; active?: boolean; onN
    </View>
   </If>
   <If when={showControls()}>
-  <If when={!fullscreen() && props.recommend}>
   <View class="absolute top-0 left-0 right-0 h-28" style={{backgroundImage:`linear-gradient(to bottom, ${token("media-scrim")}, transparent)`,pointerEvents:"none"}} />
+  <If when={!fullscreen() && props.recommend}>
   <View class="absolute top-4 self-center rounded-full bg-media-panel flex-row px-1 py-1">
    <Each of={["关注","真人剧","漫剧","推荐"] as const}>{name => <BaseButton testID={`recommend-tab-${name()}`} selected={tab()===name()} onPress={() => void changeTab(name())} class={tab()===name()?"rounded-full bg-media-muted/25 px-4 py-2":"rounded-full px-4 py-2 hover:bg-media-muted/15"}><Text class={tab()===name()?"text-sm font-semibold text-media-foreground":"text-sm text-media-muted"}>{name()}</Text></BaseButton>}</Each>
   </View>
   <View class="absolute top-4 left-4 gap-1" style={{maxWidth:"28%"}}><Text class="text-sm text-media-foreground" style={{numberOfLines:1}}>{current()?.title ?? ""}</Text><If when={ready()}>{item=><Text class="text-xs text-media-muted">第{item().episode.index}集</Text>}</If></View>
   <View class="absolute top-4 right-4"><IconButton icon="search" label="找剧" media onPress={props.onFind} /></View>
   </If>
-  <If when={!props.recommend || fullscreen()}><View class="absolute top-3 left-3 flex-row gap-2 items-center" style={{maxWidth:"70%"}}><IconButton icon="chevron-left" label={fullscreen()?"退出视频全屏":"返回"} media onPress={()=>fullscreen()?toggleFullscreen():props.onBack?.()} /><Text class="text-sm text-media-foreground" style={{numberOfLines:1,flexShrink:1}}>{ready()?.title ?? ""}</Text><If when={ready()}>{item=><Text testID="player-header-episode" class="text-xs text-media-muted">第{item().episode.index}集</Text>}</If></View></If>
+  <If when={!props.recommend || fullscreen()}>
+   <View class="absolute top-3 left-3 right-3 flex-row gap-2 items-center">
+    <IconButton icon="chevron-left" label={fullscreen() ? "退出视频全屏" : "返回"} media onPress={() => fullscreen() ? toggleFullscreen() : props.onBack?.()} />
+    <Text class="text-base font-medium text-media-foreground" style={{numberOfLines:1,flexShrink:1}}>{ready()?.title ?? ""}</Text>
+    <If when={ready()}>{item => <Text testID="player-header-episode" class="text-sm text-media-muted shrink-0">第{item().episode.index}集</Text>}</If>
+    <If when={props.recommend ? undefined : ready()?.intro}>{intro =>
+     <Popover
+      open={introOpen()}
+      onOpenChange={event => introOpen.set(event.open)}
+      popupClass="rounded-xl bg-media-panel p-4"
+      popupStyle={{width:360}}
+      trigger={<View testID="player-intro" accessibilityLabel="简介" class="flex-row items-center gap-1 px-2 py-2 rounded-md hover:bg-media-muted/15">
+       <Text class="text-xs text-media-foreground">简介</Text>
+       <Icon name={introOpen() ? "chevron-up" : "chevron-down"} size={14} color="media-foreground" />
+      </View>}
+     >
+      <Scroll style={{maxHeight:200}}><Text class="text-sm text-media-foreground">{intro()}</Text></Scroll>
+     </Popover>
+    }</If>
+    <View class="flex-1 h-9" desktop={{windowDrag: !fullscreen()}} />
+   </View>
+  </If>
   </If>
   <If when={props.recommend && !current() && !feed.loading() && !feed.error()}><View style={{pointerEvents:"box-none"}} class="absolute inset-0 items-center justify-center gap-4"><Text class="text-sm text-media-muted">{tab()==="关注"?"还没有追更的短剧":"暂时没有推荐内容"}</Text><Button label="去找剧" variant="outline" onPress={props.onFind} /></View></If>
   <If when={props.recommend && feed.loading() && !current()}><View style={{pointerEvents:"box-none"}} class="absolute inset-0 items-center justify-center"><Text class="text-sm text-media-muted">正在加载推荐…</Text></View></If>
@@ -398,24 +429,31 @@ export function GlobalPlayer(props: { recommend?: boolean; active?: boolean; onN
    </View>
   </If>
   <If when={showControls() && (ready() !== null || current() !== null)}>
-   <View class="absolute bottom-0 left-0 right-0 h-72" style={{backgroundImage:`linear-gradient(to top, ${token("media-background")}, transparent)`,pointerEvents:"none"}} />
-   <View class="absolute right-3 top-24 items-center gap-3">
+   <If when={props.recommend}>
+    <View class="absolute bottom-0 left-0 right-0 h-72" style={{backgroundImage:`linear-gradient(to top, ${token("media-background")}, transparent)`,pointerEvents:"none"}} />
+   </If>
+   <If when={!props.recommend}>
+    <View class="absolute top-0 right-0 bottom-0 w-28" style={{backgroundImage:`linear-gradient(to left, ${token("media-scrim")}, transparent)`,pointerEvents:"none"}} />
+   </If>
+   <View class="absolute right-3 items-center gap-3" classList={{"top-24": props.recommend, "top-20 bottom-20 justify-center": !props.recommend}} style={{pointerEvents:"box-none"}}>
     <Action icon="heart" label={isLiked(ready()?.seriesId ?? current()?.id ?? "")?"已点赞":"点赞"} active={isLiked(ready()?.seriesId ?? current()?.id ?? "")} disabled={!ready()} onPress={() => {const item=summary();if(item)toggleLike(item);}} />
     <Action icon="star" label={isFavorite(ready()?.seriesId ?? current()?.id ?? "")?"已收藏":"收藏"} active={isFavorite(ready()?.seriesId ?? current()?.id ?? "")} disabled={!ready()} onPress={() => {const item=summary();if(item)toggleFavorite(item);}} />
     <Action icon="bell" label={isSubscribed(ready()?.seriesId ?? current()?.id ?? "")?"已追更":"追更"} active={isSubscribed(ready()?.seriesId ?? current()?.id ?? "")} disabled={!ready()} onPress={() => {const item=summary();if(item)toggleSubscription(item);}} />
     <Action icon="share" label="分享" onPress={() => {const id=ready()?.seriesId ?? current()?.id;if(id)void Clipboard.writeText(`https://hongguoduanju.com/player/${id}`).then(()=>props.onNotify("剧集链接已复制"),()=>props.onNotify("无法复制链接，请重试"));}} />
     <Action icon="download" label="下载" disabled={!ready() || busyAction()} onPress={() => void download()} />
    </View>
-   <View class="absolute bottom-24 left-4 gap-2 pr-4" style={{width:"52%",maxWidth:560}}>
-    <View class="flex-row items-center gap-2">
-     <Text class="text-lg font-semibold text-media-foreground" style={{numberOfLines:1,flexShrink:1}}>@{ready()?.title ?? current()?.title ?? ""}</Text>
-     <If when={ready()}>{item=><View class="rounded bg-media-panel px-2 py-0.5"><Text testID="player-title-episode" class="text-xs font-medium text-media-foreground">第{item().episode.index}集</Text></View>}</If>
+   <If when={props.recommend}>
+    <View class="absolute bottom-24 left-4 gap-2 pr-4" style={{width:"52%",maxWidth:560}}>
+     <View class="flex-row items-center gap-2">
+      <Text class="text-lg font-semibold text-media-foreground" style={{numberOfLines:1,flexShrink:1}}>@{ready()?.title ?? current()?.title ?? ""}</Text>
+      <If when={ready()}>{item=><View class="rounded bg-media-panel px-2 py-0.5"><Text testID="player-title-episode" class="text-xs font-medium text-media-foreground">第{item().episode.index}集</Text></View>}</If>
+     </View>
+     <View class="flex-row gap-2"><Each of={current()?.tags.slice(0,4) ?? []}>{tag=><View class="rounded bg-media-panel px-2 py-1"><Text class="text-xs text-media-foreground">{tag()}</Text></View>}</Each></View>
+     <If when={!!ready()?.intro}><Text class="text-sm text-media-muted" style={{numberOfLines:expanded()?0:2}}>{ready()?.intro ?? ""}</Text><BaseButton onPress={()=>expanded.set(!expanded())}><Text class="text-xs text-media-foreground">{expanded()?"收起":"展开"}</Text></BaseButton></If>
     </View>
-    <View class="flex-row gap-2"><Each of={current()?.tags.slice(0,4) ?? []}>{tag=><View class="rounded bg-media-panel px-2 py-1"><Text class="text-xs text-media-foreground">{tag()}</Text></View>}</Each></View>
-    <If when={!!ready()?.intro}><Text class="text-sm text-media-muted" style={{numberOfLines:expanded()?0:2}}>{ready()?.intro ?? ""}</Text><BaseButton onPress={()=>expanded.set(!expanded())}><Text class="text-xs text-media-foreground">{expanded()?"收起":"展开"}</Text></BaseButton></If>
-   </View>
+   </If>
    <If when={props.recommend && !fullscreen()}><View class="absolute right-4 bottom-28 gap-1 bg-media-panel rounded-full py-1"><IconButton icon="chevron-up" label="上一部" media onPress={()=>void step(-1)} /><IconButton icon="chevron-down" label="下一部" media onPress={()=>void step(1)} /></View></If>
-   <View class="absolute bottom-0 left-0 right-0 px-3 pb-2 pt-8" style={{backgroundImage:`linear-gradient(to top, ${token("media-background")}, transparent)`}}>
+   <View class="absolute bottom-0 left-0 right-0 px-3 pb-2 pt-8" style={{backgroundImage:`linear-gradient(to top, ${token(props.recommend ? "media-background" : "media-scrim")}, transparent)`}}>
     <Slider accessibilityLabel="播放进度" value={position()} min={0} max={duration()>0?duration():1} step={0.1} disabled={!ready()} onChange={event=>{if(typeof event.value==="number")position.set(event.value);}} onChangeEnd={event=>{if(typeof event.value==="number")player?.seek(event.value);}} trackClass="h-5 justify-center" indicatorClass="h-0.5 rounded-full bg-media-muted/60" rangeClass="bg-primary rounded-full" thumbClass="size-2 rounded-full bg-media-foreground" />
     <View class="flex-row items-center justify-between gap-2">
      <View class="flex-row items-center gap-1">

@@ -49,9 +49,31 @@ struct Frame {
 #[derive(Default)]
 struct Shared {
     size: AtomicU64,
+    aspect_bits: AtomicU64,
     stop: AtomicBool,
     frame: Mutex<Option<Frame>>,
 }
+
+// Render the picture alone. NSImageView centers it over the player's backdrop.
+fn picture_size(width: f64, height: f64, aspect: f64) -> (u64, u64) {
+    let (width, height) = if aspect.is_finite() && aspect > 0.0 {
+        (width.min(height * aspect), height.min(width / aspect))
+    } else {
+        (width, height)
+    };
+    let scale = (1920.0 / width.max(height)).min(1.0);
+    let pixels = |length: f64| (length * scale).round().max(1.0) as u64;
+    (pixels(width), pixels(height))
+}
+
+#[test]
+fn picture_fits_without_baking_in_letterboxing() {
+    assert_eq!(picture_size(960.0, 800.0, 16.0 / 9.0), (960, 540));
+    assert_eq!(picture_size(2400.0, 1600.0, 9.0 / 16.0), (900, 1600));
+    assert_eq!(picture_size(2560.0, 1600.0, 16.0 / 9.0), (1920, 1080));
+    assert_eq!(picture_size(960.0, 640.0, 0.0), (960, 640));
+}
+
 struct Video {
     view: Retained<NSImageView>,
     timer: Retained<NSTimer>,
@@ -95,14 +117,9 @@ impl Video {
             let scale = view
                 .window()
                 .map_or(1.0, |window| window.backingScaleFactor());
-            let mut width = (bounds.width * scale).round().max(1.0);
-            let mut height = (bounds.height * scale).round().max(1.0);
-            let down = (1920.0 / width.max(height)).min(1.0);
-            width = (width * down).round().max(1.0);
-            height = (height * down).round().max(1.0);
-            shared
-                .size
-                .store(((width as u64) << 32) | height as u64, Ordering::Relaxed);
+            let aspect = f64::from_bits(shared.aspect_bits.load(Ordering::Relaxed));
+            let (width, height) = picture_size(bounds.width * scale, bounds.height * scale, aspect);
+            shared.size.store((width << 32) | height, Ordering::Relaxed);
             let frame = shared
                 .frame
                 .lock()
@@ -385,7 +402,11 @@ fn control(
     shared: &Shared,
 ) -> Result<(), String> {
     let api = &core.api;
-    for (id, name) in [(1, c"time-pos"), (2, c"duration")] {
+    for (id, name) in [
+        (1, c"time-pos"),
+        (2, c"duration"),
+        (3, c"video-out-params/aspect"),
+    ] {
         api.check(unsafe { (api.observe)(core.handle, id, name.as_ptr(), 5) })?;
     }
     let mut duration = 0.0;
@@ -502,6 +523,10 @@ fn control(
                 if property.format == 5 && !property.data.is_null() {
                     let value = unsafe { *property.data.cast::<f64>() };
                     if !value.is_finite() || value < 0.0 {
+                        continue;
+                    }
+                    if event.userdata == 3 {
+                        shared.aspect_bits.store(value.to_bits(), Ordering::Relaxed);
                         continue;
                     }
                     if event.userdata == 1 {

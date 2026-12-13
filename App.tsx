@@ -165,9 +165,10 @@ function App() {
     <View class="flex-1 relative">
       <If when={!isVideoFullscreen()}><View desktop={{ windowDrag: true }} class="absolute top-0 left-0 right-0 h-6" /></If>
       <RecommendView active={page() === "推荐"} onNotify={notify} onFind={() => navigate("找剧")} />
-      <If when={page() !== "推荐"}>
-        <View class={isVideoFullscreen() ? "flex-1" : "flex-1 p-6 gap-4"}>
-          <If when={!hasOwnHeading() && !isVideoFullscreen()}><PageHeader title={page()} /></If>
+      <If when={page() === "短剧播放"}><Player onBack={() => navigate(previousPage())} onNotify={notify} /></If>
+      <If when={page() !== "推荐" && page() !== "短剧播放"}>
+        <View class="flex-1 p-6 gap-4">
+          <If when={!hasOwnHeading()}><PageHeader title={page()} /></If>
           <If when={page() === "找剧"}><DiscoverView mode="discover" onPlay={openPlayer} onHome={openHome} /></If>
           <If when={page() === "排行榜"}><DiscoverView mode="rank" onPlay={openPlayer} onHome={openHome} /></If>
           <If when={page() === "新剧"}><DiscoverView mode="new" onPlay={openPlayer} onHome={openHome} onCalendar={() => navigate("上新日历")} onNew={() => navigate("新剧")} /></If>
@@ -177,7 +178,6 @@ function App() {
           <If when={page() === "下载"}><DownloadsView onPlayOffline={openOfflinePlayer} /></If>
           <If when={page() === "登录"}><LoginView /></If>
           <If when={page() === "设置"}><SettingsView onNotify={notify} /></If>
-          <If when={page() === "短剧播放"}><Player onBack={() => navigate(previousPage())} onNotify={notify} /></If>
           <If when={page() === "剧集主页"}><DramaHomeView onPlay={openPlayer} onBack={() => navigate(previousPage())} onNotify={notify} /></If>
         </View>
       </If>

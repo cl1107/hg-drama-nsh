@@ -90,7 +90,7 @@ test("recommendation player pauses when hidden and preserves its session on retu
 });
 
 test("history playback toggles fullscreen in place without blanking the player", async () => {
-  const playback = {seriesId:candidate.id,title:candidate.title,episode:{episodeId:"123",index:1},episodes:[{episodeId:"123",index:1},{episodeId:"124",index:2}],codec:"hevc",quality:"1080p",encrypted:true,mediaUrl:serviceConfig.baseUrl+"/media/"+"a".repeat(64)};
+  const playback = {seriesId:candidate.id,title:candidate.title,intro:"七年前，顾星晚入狱。",episode:{episodeId:"123",index:1},episodes:[{episodeId:"123",index:1},{episodeId:"124",index:2}],codec:"hevc",quality:"1080p",encrypted:true,mediaUrl:serviceConfig.baseUrl+"/media/"+"a".repeat(64)};
   const app = await open("./App.tsx",{platform:"macos",width:1480,height:820,network:{
     ...routes,
     [`GET ${serviceConfig.baseUrl}/auth/status`]: {status:200,body:JSON.stringify({loggedIn:true,user:{userId:"u1",nickname:"测试用户"}})},
@@ -103,21 +103,29 @@ test("history playback toggles fullscreen in place without blanking the player",
   await app.press("云端历史 (1)");
   await app.waitFor(candidate.title);
   await app.press("播放");
-  await app.waitFor("短剧播放");
   await app.waitFor("id:global-video");
   await app.hover("id:global-player");
   await app.waitFor("id:player-header-episode");
-  await app.waitFor("id:player-title-episode");
+  expect(app.texts()).not.toContain("短剧播放");
+  expect(app.layout("id:global-player")?.height).toBe(820);
+  expect(app.texts()).not.toContain(playback.intro);
+  await app.press("id:player-intro");
+  await app.waitFor(playback.intro);
+  await app.press("id:player-intro");
+  await app.waitFor(playback.intro, {state:"gone"});
   await app.press("label:视频全屏");
   await app.waitFor("id:global-video");
   expect(app.window("main").state()?.mode).toBe("fullScreen");
   expect(app.texts()).not.toContain("短剧播放");
   expect(app.texts()).not.toContain("收起");
   await app.press("label:退出视频全屏 >> nth=1");
-  await app.waitFor("短剧播放");
   await app.waitFor("发现");
   await app.waitFor("id:global-video");
   expect(app.window("main").state()?.mode).toBe("normal");
+  expect(app.layout("id:global-player")?.height).toBe(820);
+  await app.hover("id:global-player");
+  await app.press("label:返回");
+  await app.waitFor("云端历史 (1)");
 });
 
 test("rank row opens the drama home with verified detail fields", async () => {
