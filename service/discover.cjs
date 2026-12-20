@@ -1,6 +1,6 @@
 'use strict';
 const { getPlaybackDevice } = require('./vendor/hongguo/playback-device');
-const { signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson } = require('./vendor/hongguo/app-source');
+const { signedSearchRequest, signedMetadataRequest, parseSearchInteger, requestJson, requestAcrossHosts } = require('./vendor/hongguo/app-source');
 
 const CATEGORY_API = '/reading/distribution/category/landpage/v/';
 const RANK_API = '/reading/bookapi/bookmall/cell/change/v';
@@ -286,15 +286,15 @@ async function searchDramas({ keyword, page = 1, cursor = null, signal } = {}) {
   if (!clean) throw Object.assign(new Error('请输入搜索关键词'), { code: 'APP_INPUT' });
   const identity = await getPlaybackDevice(requestJson);
   const req = signedSearchRequest({ keyword: clean, page, cursor, identity });
-  const payload = await requestJson(
-    req.url,
+  const payload = await requestAcrossHosts(req.url, (url) => requestJson(
+    url,
     {
       headers: req.headers,
       preserveLargeIntegerFields: ['book_id', 'series_id', 'item_id', 'video_id'],
     },
-    Date.now() + 12000,
+    Date.now() + 8000,
     signal,
-  );
+  ));
   return parseSearchResponse(payload);
 }
 
@@ -337,17 +337,17 @@ async function browseCategory({
     client_req_type: 3,
   };
   const req = signedMetadataRequest(CATEGORY_API, {}, payloadBody);
-  const payload = await requestJson(
-    req.url,
+  const payload = await requestAcrossHosts(req.url, (url) => requestJson(
+    url,
     {
       method: 'POST',
       headers: req.headers,
       data: req.body,
       preserveLargeIntegerFields: ['series_id', 'book_id', 'item_id', 'video_id', 'session_id'],
     },
-    Date.now() + 12000,
+    Date.now() + 8000,
     signal,
-  );
+  ));
   return parseCategoryResponse(payload);
 }
 
@@ -373,16 +373,16 @@ async function browseRank({ rankType = 'hot-drama', outerTab = '', subTab = '', 
     filter_ids: '',
     unlimited_selector_change_type: '0',
   });
-  const payload = await requestJson(
-    req.url,
+  const payload = await requestAcrossHosts(req.url, (url) => requestJson(
+    url,
     {
       method: 'GET',
       headers: req.headers,
       preserveLargeIntegerFields: ['series_id', 'book_id', 'item_id', 'video_id', 'session_id'],
     },
-    Date.now() + 12000,
+    Date.now() + 8000,
     signal,
-  );
+  ));
   return parseRankResponse(payload, outerTab && subTab ? { outerTab, subTab } : rankType);
 }
 

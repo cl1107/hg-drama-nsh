@@ -1,9 +1,8 @@
 'use strict';
-const { signedMetadataRequest, requestJson } = require('./vendor/hongguo/app-source');
+const { signedMetadataRequest, requestJson, requestAcrossHosts } = require('./vendor/hongguo/app-source');
 
 const DEFAULT_WINDOW_MS = 30000;
 const DEFAULT_DURATION_MS = 120000;
-const REQUEST_TIMEOUT_MS = 12000;
 
 function parseId(value) {
   if (typeof value === 'string') return value.trim();
@@ -97,12 +96,12 @@ async function fetchDanmaku({ seriesId, episodeId, startMs = 0, durationMs = 0, 
     compliance_status: 0,
   };
   const signed = signedMetadataRequest(apiPath, { 'comment-source': '601', 'server-channel': '1000' }, payload);
-  const res = await requestJson(
-    signed.url,
+  const res = await requestAcrossHosts(signed.url, (url) => requestJson(
+    url,
     { method: 'POST', headers: signed.headers, data: signed.body },
-    Date.now() + REQUEST_TIMEOUT_MS,
+    Date.now() + 8000,
     signal,
-  );
+  ));
   return parseDanmakuResponse(res, safeStart);
 }
 

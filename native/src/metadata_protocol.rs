@@ -13,13 +13,25 @@ use reqwest::{
 };
 use serde_json::Value;
 use std::{
-    sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        OnceLock,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const DOMAINS: &[&str] = &["fqnovel.com", "snssdk.com"];
 pub(crate) const SEARCH_HOST: &str = "https://api5-normal-sinfonlinea.fqnovel.com";
-const METADATA_HOST: &str = "https://api5-normal-sinfonlineb.fqnovel.com";
+// Signatures cover the query, not the host. The old api5 sinfonline nodes now
+// hang on rank/history reads; these nodes still return the same payloads.
+const APP_HOSTS: &[&str] = &[
+    "https://api3-normal.fqnovel.com",
+    "https://reading.snssdk.com",
+    "https://api5-normal-lq.fqnovel.com",
+    "https://api5-normal.fqnovel.com",
+];
+const HOST_TIMEOUT: Duration = Duration::from_secs(8);
+static PREFERRED_APP_HOST: AtomicUsize = AtomicUsize::new(0);
 const SEARCH_UA: &str =
     "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)";
 const METADATA_UA: &str = "com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)";
@@ -580,8 +592,6 @@ async fn request(
         })
         .ok_or_else(|| ServiceError::new("SIGNATURE_FAILED", "无法生成 App 请求签名"))?;
     let f13 = f13(&hash, &body_hash, time, low);
-    let host = if metadata { METADATA_HOST } else { SEARCH_HOST };
-    let url = transport::checked_url(&format!("{host}{api}?{query}"), DOMAINS)?;
     headers.insert(
         "user-agent",
         HeaderValue::from_static(if metadata { METADATA_UA } else { SEARCH_UA }),
@@ -632,7 +642,7 @@ async fn request(
     ] {
         headers.insert(key, HeaderValue::from_str(&value).expect("ASCII signature"));
     }
-    let request = if let Some(body) = body {
+    if body.is_some() {
         headers.insert(
             "content-type",
             HeaderValue::from_static("application/json; charset=utf-8"),
@@ -641,43 +651,95 @@ async fn request(
             "x-ss-stub",
             HeaderValue::from_str(&hex_encode(&body_hash).to_uppercase()).expect("hex digest"),
         );
-        transport::client()?
-            .request(Method::POST, url)
-            .headers(headers)
-            .body(body)
-    } else {
-        transport::client()?
-            .request(Method::GET, url)
-            .headers(headers)
+    }
+    let mut last_error = None;
+    for index in app_host_order() {
+        let url = transport::checked_url(&format!("{}{api}?{query}", APP_HOSTS[index]), DOMAINS)?;
+        match send_app_request(url, headers.clone(), body.clone()).await {
+            HostAttempt::Ready(value) => {
+                PREFERRED_APP_HOST.store(index, Ordering::Relaxed);
+                return Ok(value);
+            }
+            HostAttempt::Retry(error) => last_error = Some(error),
+            HostAttempt::Fail(error) => return Err(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| ServiceError::new("ERR_NETWORK", "App 服务请求失败")))
+}
+
+fn app_host_order() -> Vec<usize> {
+    let preferred = PREFERRED_APP_HOST
+        .load(Ordering::Relaxed)
+        .min(APP_HOSTS.len() - 1);
+    (preferred..APP_HOSTS.len()).chain(0..preferred).collect()
+}
+
+enum HostAttempt {
+    Ready(Value),
+    Retry(ServiceError),
+    Fail(ServiceError),
+}
+
+async fn send_app_request(
+    url: reqwest::Url,
+    headers: HeaderMap,
+    body: Option<Vec<u8>>,
+) -> HostAttempt {
+    let client = match transport::client() {
+        Ok(client) => client,
+        Err(error) => return HostAttempt::Fail(error),
     };
-    let response = request.send().await.map_err(|error| {
-        ServiceError::new(
-            if error.is_timeout() {
-                "ETIMEDOUT"
-            } else {
-                "ERR_NETWORK"
-            },
-            "App 服务请求失败",
-        )
-    })?;
-    let status = response.status();
-    if !status.is_success() {
-        let code = if status.as_u16() == 401 {
-            "AUTH_REQUIRED"
-        } else {
-            "APP_HTTP"
-        };
-        return Err(ServiceError::new(
-            code,
-            format!("App 服务返回 HTTP {}", status.as_u16()),
+    let mut request = client.request(
+        if body.is_some() { Method::POST } else { Method::GET },
+        url,
+    )
+    .headers(headers)
+    .timeout(HOST_TIMEOUT);
+    if let Some(body) = body {
+        request = request.body(body);
+    }
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(error) => {
+            return HostAttempt::Retry(ServiceError::new(
+                if error.is_timeout() {
+                    "ETIMEDOUT"
+                } else {
+                    "ERR_NETWORK"
+                },
+                "App 服务请求失败",
+            ));
+        }
+    };
+    let status = response.status().as_u16();
+    if status == 401 {
+        return HostAttempt::Fail(ServiceError::new(
+            "AUTH_REQUIRED",
+            "App 服务返回 HTTP 401",
         ));
     }
-    let bytes = transport::read_body(response, 2 * 1024 * 1024).await?;
-    if bytes.is_empty() {
-        return Err(ServiceError::new("EMPTY_RESPONSE", "App 服务返回空响应"));
+    if !(200..300).contains(&status) {
+        let error = ServiceError::new("APP_HTTP", format!("App 服务返回 HTTP {status}"));
+        return if matches!(status, 403 | 404 | 408 | 429 | 500 | 502 | 503 | 504) {
+            HostAttempt::Retry(error)
+        } else {
+            HostAttempt::Fail(error)
+        };
     }
-    serde_json::from_slice(&bytes)
-        .map_err(|_| ServiceError::new("INVALID_RESPONSE", "App 服务返回的响应格式无效"))
+    let bytes = match transport::read_body(response, 2 * 1024 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(error) => return HostAttempt::Retry(error),
+    };
+    if bytes.is_empty() {
+        return HostAttempt::Retry(ServiceError::new("EMPTY_RESPONSE", "App 服务返回空响应"));
+    }
+    match serde_json::from_slice(&bytes) {
+        Ok(value) => HostAttempt::Ready(value),
+        Err(_) => HostAttempt::Retry(ServiceError::new(
+            "INVALID_RESPONSE",
+            "App 服务返回的响应格式无效",
+        )),
+    }
 }
 
 pub(crate) async fn search(

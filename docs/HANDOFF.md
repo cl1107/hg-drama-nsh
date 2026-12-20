@@ -1,5 +1,15 @@
 # 开发交接
 
+## 2026-12-20 首页、搜索、云端历史节点回退
+
+- 本机已安装的 0.2.4 / 20 打开后，推荐首页、搜索和云端历史一起失败。官网首页解析仍然正常。对照真实请求：搜索在 `api5-normal-sinfonlinea` 上往往还能返回，但榜单 `bookmall/cell/change/v` 和云端历史 `read_history/list/v1/` 会在写死的 api5 sinfonline 节点上一直挂到超时。同一条已签名请求换到 `api3-normal.fqnovel.com` 后，榜单约 2 秒返回 12 条，云端历史约 1.6 秒返回 179 条；`reading.snssdk.com` 和 `api5-normal-lq.fqnovel.com` 也能答。签名只覆盖 query，不覆盖主机名。
+- 目录和账号读取改为按上述节点回退，记住本进程最近成功的节点；超时、空包、404/5xx 才换节点，401 不重试。播放取源主机池和片源协议没有改。
+- Rust 在线目录测试通过（推荐榜和「宴律」搜索都有结果）。用本机已登录会话核对：榜单 12 条、搜索 6 条、云端历史 179 条。Rust 离线单测 42/42。未打开安装版窗口点按验收。
+- 应用版本升至 **0.2.5** / 构建号 21。目录和账号读取的节点回退在 Rust 宿主内，不能靠 OTA 热更新送达，需随桌面安装包发布。
+- 应用版本升至 **0.2.5** / 构建号 21。目录和账号读取的节点回退在 Rust 宿主内，不能靠 OTA 热更新送达。
+- 已推送 `v0.2.5` 触发 Desktop packages，发布 macOS arm64 / Windows x64 ZIP。本机 `cl-mbp` 上已安装的包仍是带同一修复的 0.2.4 / 20，版本号尚未换成 0.2.5。
+- 下一步：等 Actions 发布成功后核对 GitHub Release；实机打开安装版看推荐首页、搜索和云端历史。若某个备用节点以后也挂，再补节点，不要改播放签名。
+
 ## 2026-12-14 NSH 0.9.0 升级与两机安装替换
 
 - 项目 CLI、`nsh-core`、`nsh-platform-macos`、桌面打包与 OTA 工作流从 0.8.0 升到 **0.9.0 (24aaed6)**。官方 macOS arm64 发行档 SHA-256 `eed54ce5bdcafee33fcc99d63203b5bfcae478cb805c72df35c8b65aa27a9913` 已校验；Windows / Linux 发行档摘要同步更新。[NSH v0.9.0](https://github.com/longbridge/nsh/releases/tag/v0.9.0)

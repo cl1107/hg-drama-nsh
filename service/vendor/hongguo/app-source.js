@@ -34,6 +34,37 @@ const VIDEO_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/mult
 const VIDEO_TAB_API = 'https://api5-normal-sinfonlineb.fqnovel.com/reading/bookapi/video_tab/multi_video_model/v1/';
 const PLAYER_API = 'https://api5-normal-sinfonlineb.fqnovel.com/novel/player/multi_video_model/player/v1';
 const SEARCH_API = 'https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v';
+// Query signatures do not include the host. Rank and history reads hang on the
+// old api5 sinfonline nodes; these still return the same payloads.
+const APP_HOSTS = [
+    'api3-normal.fqnovel.com',
+    'reading.snssdk.com',
+    'api5-normal-lq.fqnovel.com',
+    'api5-normal.fqnovel.com',
+];
+let preferredAppHost = APP_HOSTS[0];
+function appHosts() {
+    return [preferredAppHost, ...APP_HOSTS.filter(host => host !== preferredAppHost)];
+}
+function retargetAppUrl(url, host) {
+    const next = new URL(url);
+    next.host = host;
+    return next.href;
+}
+async function requestAcrossHosts(url, attempt) {
+    let lastError;
+    for (const host of appHosts()) {
+        try {
+            const result = await attempt(retargetAppUrl(url, host));
+            preferredAppHost = host;
+            return result;
+        } catch (error) {
+            lastError = error;
+            if (error?.code === 'ERR_CANCELED' || error?.code === 'APP_INPUT' || error?.code === 'SECURITY_BLOCKED' || error?.status === 400 || error?.status === 401) throw error;
+        }
+    }
+    throw lastError || Object.assign(new Error('App 服务请求失败'), { code: 'ERR_NETWORK' });
+}
 const VIDEO_UA = 'com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)';
 const SEARCH_UA = 'com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)';
 const DEVICE = {
@@ -726,4 +757,4 @@ function parseAppPlayModel(info, vid, options, inline, requireEncryptionMetadata
         });
 }
 
-module.exports = { fetchAppPlayUrl, signedSearchRequest, signedMetadataRequest, signedAccountRequest, parseSearchInteger, preserveLargeJsonIntegers, requestJson, SEARCH_API, SEARCH_UA };
+module.exports = { fetchAppPlayUrl, signedSearchRequest, signedMetadataRequest, signedAccountRequest, parseSearchInteger, preserveLargeJsonIntegers, requestJson, requestAcrossHosts, SEARCH_API, SEARCH_UA };

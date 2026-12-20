@@ -2,7 +2,7 @@
 const { bytes, allowedUrl } = require('./transport.cjs');
 const keychain = require('./keychain.cjs');
 const { getPlaybackDevice } = require('./vendor/hongguo/playback-device');
-const { signedAccountRequest, requestJson, preserveLargeJsonIntegers } = require('./vendor/hongguo/app-source');
+const { signedAccountRequest, requestJson, requestAcrossHosts, preserveLargeJsonIntegers } = require('./vendor/hongguo/app-source');
 const { catalogCover } = require('./discover.cjs');
 
 const AUTH_DOMAINS = ['hongguoduanju.com', 'douyin.com', 'snssdk.com', 'fqnovel.com'];
@@ -19,6 +19,16 @@ const WEB_QUERY = {
 };
 const KEYCHAIN_SERVICE = 'com.hgdrama.nsh.session';
 const KEYCHAIN_ACCOUNT = 'default';
+
+async function accountBytes(url, options) {
+  return requestAcrossHosts(url, async (target) => {
+    const res = await bytes(target, { ...options, timeout: 8000 });
+    if ([403, 404, 408, 429, 500, 502, 503, 504].includes(res.status)) {
+      throw Object.assign(new Error(`App 服务返回 HTTP ${res.status}`), { code: 'APP_HTTP', status: res.status });
+    }
+    return res;
+  });
+}
 
 // In-memory cookie jar; persisted only to OS Keychain when available.
 const cookieJar = new Map();
@@ -391,16 +401,15 @@ async function fetchCloudHistory(signal) {
     query_soft_deleted: 'false',
   }, identity);
   const cookie = cookieHeaderFor(req.url) || cookieHeaderFor(WEBSITE_ORIGIN);
-  const res = await bytes(req.url, {
+  const res = await accountBytes(req.url, {
     domains: AUTH_DOMAINS,
     headers: {
       ...req.headers,
       ...(cookie ? { Cookie: cookie } : {}),
     },
     signal,
-    timeout: 12000,
   });
-  if (res.status !== 200) throw Object.assign(new Error(`云端历史请求失败（HTTP ${res.status}）`), { code: 'CLOUD_HISTORY_HTTP' });
+  if (res.status !== 200) throw Object.assign(new Error(`云端历史请求失败（HTTP ${res.status}）`), { code: 'CLOUD_HISTORY_HTTP', status: res.status });
   const normalized = preserveLargeJsonIntegers(res.data.toString('utf8'), ['book_id', 'book_id_str', 'series_id', 'item_id', 'vid', 'video_id']);
   const payload = parseJson(normalized);
   const list = Array.isArray(payload?.data?.data_list) ? payload.data.data_list : [];
@@ -435,17 +444,16 @@ async function fetchCloudBookshelf(signal) {
     offset: '0',
   }, identity);
   const cookie = cookieHeaderFor(req.url) || cookieHeaderFor(WEBSITE_ORIGIN);
-  const res = await bytes(req.url, {
+  const res = await accountBytes(req.url, {
     domains: AUTH_DOMAINS,
     headers: {
       ...req.headers,
       ...(cookie ? { Cookie: cookie } : {}),
     },
     signal,
-    timeout: 12000,
   });
   if (res.status !== 200) {
-    throw Object.assign(new Error(`云端追更列表请求失败（HTTP ${res.status}）`), { code: 'CLOUD_BOOKSHELF_HTTP' });
+    throw Object.assign(new Error(`云端追更列表请求失败（HTTP ${res.status}）`), { code: 'CLOUD_BOOKSHELF_HTTP', status: res.status });
   }
   const normalized = preserveLargeJsonIntegers(res.data.toString('utf8'), ['series_id', 'book_id']);
   const payload = parseJson(normalized);
@@ -468,14 +476,13 @@ async function fetchCloudBookshelf(signal) {
     const detailReq = signedAccountRequest('/reading/bookapi/multi-detail/v1/', {
       book_id: chunk.join(','),
     }, identity);
-    const detailRes = await bytes(detailReq.url, {
+    const detailRes = await accountBytes(detailReq.url, {
       domains: AUTH_DOMAINS,
       headers: {
         ...detailReq.headers,
         ...(cookie ? { Cookie: cookie } : {}),
       },
       signal,
-      timeout: 12000,
     });
     if (detailRes.status !== 200) continue;
     const detailNorm = preserveLargeJsonIntegers(detailRes.data.toString('utf8'), ['book_id', 'series_id']);
